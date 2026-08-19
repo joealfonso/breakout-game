@@ -1,6 +1,6 @@
 # Breakout — Powerup Edition
 
-A single-file HTML5 Canvas Breakout clone with a full powerup system, brick variety, juice, and a local 2-player versus mode (including a CPU opponent). No build step, no dependencies — just open `index.html` in a browser.
+An HTML5 Canvas Breakout clone with a full powerup system, brick variety, juice, and a local 2-player versus mode (including a CPU opponent). No build step, no dependencies — just open `index.html` in a browser.
 
 ## Play
 
@@ -11,6 +11,17 @@ python3 -m http.server 5173
 ```
 
 then visit `http://localhost:5173`.
+
+## Project structure
+
+```
+index.html    markup only
+css/style.css all styling
+js/game.js    all game logic, organized into commented sections
+              (config, state, input, physics, powerups, rendering, game loop, UI)
+```
+
+Plain `<script src>`/`<link>` includes, not ES modules — so `index.html` still works opened straight from disk, no server or build step required.
 
 ## Modes
 
