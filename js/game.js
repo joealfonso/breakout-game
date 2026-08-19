@@ -1048,10 +1048,26 @@ function destroyBrick(brick, owner) {
   playSound('brickBreak', brick.rowIndex);
   maybeDropPowerup(brick.x + brick.w / 2, brick.y + brick.h / 2);
   if (brick.explosive) triggerExplosion(brick, owner);
+  if (checkVersusWin(owner)) return true;
   if (state.bricksRemaining <= 0) {
     if (state.mode === 'versus') regenerateBricks(); else winGame();
   }
   return true;
+}
+
+// Shared match-end check so whichever total actually crosses the target
+// first ends the match, regardless of whether the winning points came from
+// bricks or a conceded point — the winner is guaranteed to have the higher
+// score. Guarded on state.screen so an explosion chain that keeps scoring
+// after the match has already ended can't re-trigger versusOver().
+function checkVersusWin(paddle) {
+  if (state.mode !== 'versus') return false;
+  if (state.screen === 'versusOver') return true;
+  if (paddle.score >= CFG.VERSUS_TARGET_SCORE) {
+    versusOver(paddle);
+    return true;
+  }
+  return false;
 }
 
 // Explosive bricks chain-destroy their 8 grid neighbors, bypassing hp —
@@ -1095,9 +1111,7 @@ function concedePoint(missedPaddle, scoringPaddle) {
   spawnPopup(CFG.CANVAS_W / 2, CFG.CANVAS_H / 2, (scoringPaddle.isTop ? (state.aiControlled ? 'CPU' : 'P2') : 'P1') + ' SCORES!', COLOR_ACCENT);
   playSound('lifeLost');
   triggerShake(4, 0.15);
-  if (scoringPaddle.score >= CFG.VERSUS_TARGET_SCORE) {
-    versusOver(scoringPaddle);
-  } else {
+  if (!checkVersusWin(scoringPaddle)) {
     state.serveTimer = CFG.VERSUS_SERVE_DELAY;
   }
 }
