@@ -36,10 +36,6 @@ const CFG = {
 
   PARTICLE_MAX: 300,
 
-  SHAKE_MULTIBALL: { mag: 6, dur: 0.25 },
-  SHAKE_LASER_KILL: { mag: 2.5, dur: 0.1 },
-  SHAKE_EXPLOSION: { mag: 5, dur: 0.18 },
-
   // Brick variety
   BRICK_TOUGH_ROWS: 2,             // top N rows are always 2-hit
   BRICK_RANDOM_TOUGH_CHANCE: 0.08, // chance any other single-hit brick is reinforced to 2-hit
@@ -53,13 +49,13 @@ const CFG = {
   EDGE_CATCH_THRESHOLD: 0.75, // outer 25% of paddle counts as an edge catch
   EDGE_CATCH_BASE: 5,
 
-  // 2-player versus mode
+  // 2-player versus mode — decided by lives, not score. Score still climbs
+  // (bricks + passes) as a stat, but only running out of lives ends a match.
   VERSUS_TOP_PADDLE_Y: 26,
   VERSUS_BRICK_TOP_OFFSET: 191, // centers the brick grid between the two paddles
-  VERSUS_TARGET_SCORE: 500,
+  VERSUS_STARTING_LIVES: 3,
   VERSUS_SERVE_DELAY: 0.8,
   VERSUS_PASS_POINTS: 100,
-  VERSUS_LIFE_BONUS: 40,
 
   // vs CPU — P2 tracks the incoming ball with a committed aim error and a
   // slightly-below-human speed cap, so it's competent but beatable.
@@ -107,6 +103,7 @@ function createPaddle(y, isTop) {
     x: 0, y, w: CFG.PADDLE_BASE_W, h: CFG.PADDLE_H, vx: 0, prevX: 0, laserCooldown: 0,
     isTop: !!isTop,
     score: 0, comboStreak: 0,
+    lives: CFG.VERSUS_STARTING_LIVES, // versus mode only — solo tracks lives on state.lives instead
     widthSource: null,   // 'grow' | 'shrink' | null
     speedSource: null,   // 'slow' | 'fast' | null
     speedMult: 1,
@@ -147,8 +144,6 @@ const state = {
   time: 0,
   rallyTime: 0,
   serveTimer: 0,
-
-  shake: { time: 0, duration: 0, magnitude: 0 },
 
   keys: { left: false, right: false, p2Left: false, p2Right: false },
   pointer: { dragging: false, type: null },
@@ -228,7 +223,7 @@ document.getElementById('muteBtn').addEventListener('click', toggleMute);
 
 function primaryAction() {
   if (state.screen === 'start') startGame('solo');
-  else if (state.screen === 'gameover' || state.screen === 'win' || state.screen === 'versusOver') startGame(state.mode, state.aiControlled);
+  else if (state.screen === 'gameover' || state.screen === 'win' || state.screen === 'versusOver') goToMenu();
   else if (state.screen === 'paused') resumeGame();
 }
 
@@ -470,13 +465,14 @@ function pickWeightedPowerup() {
   return POWERUPS[POWERUPS.length - 1];
 }
 
-function maybeDropPowerup(x, y) {
+function maybeDropPowerup(x, y, owner) {
   if (Math.random() > CFG.POWERUP_DROP_CHANCE) return;
   const type = pickWeightedPowerup();
-  // In versus mode a powerup falls toward either player with equal chance —
-  // it always falls straight down in solo mode since there's only one paddle.
+  // In versus mode a powerup falls toward whoever's ball/laser destroyed the
+  // brick — you earned it, you get first crack at catching it. Always falls
+  // straight down in solo mode since there's only one paddle.
   const vy = state.mode === 'versus'
-    ? (Math.random() < 0.5 ? CFG.POWERUP_FALL_SPEED : -CFG.POWERUP_FALL_SPEED)
+    ? (owner && owner.isTop ? -CFG.POWERUP_FALL_SPEED : CFG.POWERUP_FALL_SPEED)
     : CFG.POWERUP_FALL_SPEED;
   state.fallingPowerups.push({ x, y, type, vy });
 }
@@ -485,7 +481,7 @@ function applyPowerup(type, paddle) {
   playSound('powerup');
   const e = paddle.effects;
   switch (type.id) {
-    case 'multi': splitBalls(); triggerShake(CFG.SHAKE_MULTIBALL.mag, CFG.SHAKE_MULTIBALL.dur); break;
+    case 'multi': splitBalls(); break;
     case 'grow': e.grow.active = true; e.grow.timer = type.duration; paddle.widthSource = 'grow'; break;
     case 'shrink': e.shrink.active = true; e.shrink.timer = type.duration; paddle.widthSource = 'shrink'; break;
     case 'slow': e.slow.active = true; e.slow.timer = type.duration; paddle.speedSource = 'slow'; break;
@@ -495,10 +491,9 @@ function applyPowerup(type, paddle) {
     case 'fireball': e.fireball.active = true; e.fireball.timer = type.duration; break;
     case 'scoreX2': e.scoreX2.active = true; e.scoreX2.timer = type.duration; break;
     case 'life':
-      // There's no "lives" concept in versus — repurpose the drop as a point bonus.
       if (state.mode === 'versus') {
-        paddle.score += CFG.VERSUS_LIFE_BONUS;
-        spawnPopup(paddle.x + paddle.w / 2, paddle.y + (paddle.isTop ? paddle.h + 16 : -16), '+' + CFG.VERSUS_LIFE_BONUS, COLOR_ACCENT);
+        paddle.lives = Math.min(paddle.lives + 1, CFG.MAX_LIVES);
+        spawnPopup(paddle.x + paddle.w / 2, paddle.y + (paddle.isTop ? paddle.h + 16 : -16), '+1 LIFE', COLOR_ACCENT);
       } else {
         state.lives = Math.min(state.lives + 1, CFG.MAX_LIVES);
       }
@@ -585,7 +580,7 @@ function resetEffectsToBase(paddle) {
 }
 
 // ============================================================
-// PARTICLES & SCREEN-SHAKE
+// PARTICLES & POPUPS
 // ============================================================
 function spawnParticles(x, y, color, count) {
   const n = count || 10;
@@ -627,17 +622,6 @@ function updatePopups(dt) {
     p.y -= 45 * dt;
     if (p.age >= p.life) state.popups.splice(i, 1);
   }
-}
-
-function triggerShake(magnitude, duration) {
-  state.shake.magnitude = Math.max(state.shake.magnitude, magnitude);
-  state.shake.duration = Math.max(state.shake.duration, duration);
-  state.shake.time = Math.max(state.shake.time, duration);
-}
-
-function updateShake(dt) {
-  if (state.shake.time > 0) state.shake.time = Math.max(0, state.shake.time - dt);
-  else { state.shake.magnitude = 0; state.shake.duration = 0; }
 }
 
 // ============================================================
@@ -919,6 +903,12 @@ function drawPlayerBar(paddle, y) {
   ctx.fillText(label, x, y + 13);
   x += ctx.measureText(label).width + 10;
 
+  ctx.font = '13px -apple-system, "Segoe UI", sans-serif';
+  ctx.fillStyle = COLOR_DANGER;
+  const hearts = '♥'.repeat(Math.max(0, paddle.lives));
+  ctx.fillText(hearts, x, y + 13);
+  x += ctx.measureText(hearts).width + 10;
+
   const combo = comboMultiplier(paddle);
   if (combo > 1.001) {
     ctx.font = 'bold 11px Consolas, monospace';
@@ -956,11 +946,6 @@ function drawVersusHUD() {
   drawPlayerBar(state.paddle2, 2);
   drawPlayerBar(state.paddle, CFG.CANVAS_H - 20);
 
-  ctx.textAlign = 'right';
-  ctx.font = '10px -apple-system, sans-serif';
-  ctx.fillStyle = '#7b8496';
-  ctx.fillText('FIRST TO ' + CFG.VERSUS_TARGET_SCORE, CFG.CANVAS_W - 10, 12);
-
   if (state.serveTimer > 0) {
     ctx.textAlign = 'center';
     ctx.font = 'bold 16px Consolas, "SF Mono", monospace';
@@ -979,14 +964,6 @@ function drawPauseDim() {
 }
 
 function render() {
-  ctx.save();
-  let sx = 0, sy = 0;
-  if (state.shake.time > 0 && state.shake.duration > 0) {
-    const s = state.shake.magnitude * (state.shake.time / state.shake.duration);
-    sx = (Math.random() * 2 - 1) * s;
-    sy = (Math.random() * 2 - 1) * s;
-  }
-  ctx.translate(sx, sy);
   drawBackground();
   drawBricks();
   drawParticles();
@@ -998,7 +975,6 @@ function render() {
   drawPopups();
   drawHUD();
   if (state.screen === 'paused') drawPauseDim();
-  ctx.restore();
 }
 
 // ============================================================
@@ -1046,28 +1022,12 @@ function destroyBrick(brick, owner) {
   if (milestone) spawnPopup(brick.x + brick.w / 2, brick.y, milestone + '!', COLOR_ACCENT);
   spawnParticles(brick.x + brick.w / 2, brick.y + brick.h / 2, brick.color);
   playSound('brickBreak', brick.rowIndex);
-  maybeDropPowerup(brick.x + brick.w / 2, brick.y + brick.h / 2);
+  maybeDropPowerup(brick.x + brick.w / 2, brick.y + brick.h / 2, owner);
   if (brick.explosive) triggerExplosion(brick, owner);
-  if (checkVersusWin(owner)) return true;
   if (state.bricksRemaining <= 0) {
     if (state.mode === 'versus') regenerateBricks(); else winGame();
   }
   return true;
-}
-
-// Shared match-end check so whichever total actually crosses the target
-// first ends the match, regardless of whether the winning points came from
-// bricks or a conceded point — the winner is guaranteed to have the higher
-// score. Guarded on state.screen so an explosion chain that keeps scoring
-// after the match has already ended can't re-trigger versusOver().
-function checkVersusWin(paddle) {
-  if (state.mode !== 'versus') return false;
-  if (state.screen === 'versusOver') return true;
-  if (paddle.score >= CFG.VERSUS_TARGET_SCORE) {
-    versusOver(paddle);
-    return true;
-  }
-  return false;
 }
 
 // Explosive bricks chain-destroy their 8 grid neighbors, bypassing hp —
@@ -1076,7 +1036,6 @@ function checkVersusWin(paddle) {
 function triggerExplosion(brick, owner) {
   const cx = brick.x + brick.w / 2, cy = brick.y + brick.h / 2;
   spawnParticles(cx, cy, '#ff9d4d', 22);
-  triggerShake(CFG.SHAKE_EXPLOSION.mag, CFG.SHAKE_EXPLOSION.dur);
   playSound('explosion');
   for (const other of state.bricks) {
     if (other === brick || !other.active) continue;
@@ -1099,6 +1058,19 @@ function loseLife() {
   spawnWaitingBall();
 }
 
+// Versus is decided by lives, not score — whoever's boundary the ball
+// passed loses a life regardless of whose ball it was; score keeps climbing
+// as a stat but never ends the match on its own. Guarded on state.screen so
+// nothing already-resolved can re-trigger versusOver().
+function loseVersusLife(paddle) {
+  paddle.lives--;
+  if (paddle.lives <= 0 && state.screen !== 'versusOver') {
+    versusOver(paddle === state.paddle ? state.paddle2 : state.paddle);
+    return true;
+  }
+  return state.screen === 'versusOver';
+}
+
 // Versus-mode equivalent of loseLife(): the missed player's multiplier and
 // active powerups reset, the scorer banks points, and a fresh ball serves
 // after a short delay once the match isn't already over.
@@ -1110,8 +1082,26 @@ function concedePoint(missedPaddle, scoringPaddle) {
   state.balls = [];
   spawnPopup(CFG.CANVAS_W / 2, CFG.CANVAS_H / 2, (scoringPaddle.isTop ? (state.aiControlled ? 'CPU' : 'P2') : 'P1') + ' SCORES!', COLOR_ACCENT);
   playSound('lifeLost');
-  triggerShake(4, 0.15);
-  if (!checkVersusWin(scoringPaddle)) {
+  if (!loseVersusLife(missedPaddle)) {
+    state.serveTimer = CFG.VERSUS_SERVE_DELAY;
+  }
+}
+
+// A ball can come back around and pass its own owner's line untouched by the
+// opponent — most commonly a brick bounce reversing its direction right back
+// toward whoever hit it. That's an own goal: the owner is penalized instead
+// of the opponent being credited, and nobody else's score changes.
+function ownGoal(paddle) {
+  const penalty = Math.min(CFG.VERSUS_PASS_POINTS, paddle.score);
+  paddle.score -= penalty;
+  resetCombo(paddle);
+  resetEffectsToBase(paddle);
+  state.rallyTime = 0;
+  state.balls = [];
+  const label = paddle.isTop ? (state.aiControlled ? 'CPU' : 'P2') : 'P1';
+  spawnPopup(CFG.CANVAS_W / 2, CFG.CANVAS_H / 2, label + ' OWN GOAL -' + penalty, COLOR_DANGER);
+  playSound('lifeLost');
+  if (!loseVersusLife(paddle)) {
     state.serveTimer = CFG.VERSUS_SERVE_DELAY;
   }
 }
@@ -1251,10 +1241,12 @@ function updateGame(dt) {
     if (pointConceded) break;
     const result = updateBall(ball, dt);
     if (result === 'passedBottom') {
-      concedePoint(state.paddle, state.paddle2);
+      if (ball.owner === state.paddle) ownGoal(state.paddle);
+      else concedePoint(state.paddle, state.paddle2);
       pointConceded = true;
     } else if (result === 'passedTop') {
-      concedePoint(state.paddle2, state.paddle);
+      if (ball.owner === state.paddle2) ownGoal(state.paddle2);
+      else concedePoint(state.paddle2, state.paddle);
       pointConceded = true;
     } else if (result !== 'lost') {
       survivors.push(ball);
@@ -1272,7 +1264,6 @@ function updateGame(dt) {
       if (!brick.active) continue;
       if (l.x >= brick.x && l.x <= brick.x + brick.w && l.y >= brick.y && l.y <= brick.y + brick.h) {
         hitBrick(brick, l.owner);
-        triggerShake(CFG.SHAKE_LASER_KILL.mag, CFG.SHAKE_LASER_KILL.dur);
         hit = true;
         break;
       }
@@ -1294,7 +1285,6 @@ function updateGame(dt) {
 
   updateParticles(dt);
   updatePopups(dt);
-  updateShake(dt);
 }
 
 let lastTime = null;
@@ -1350,18 +1340,18 @@ function updateOverlay() {
   } else if (s === 'gameover') {
     overlayTitleEl.textContent = 'Game Over';
     overlaySubtitleEl.textContent = `Score: ${state.paddle.score} · High Score: ${state.highScore}`;
-    actionBtnEl.textContent = 'Play Again';
+    actionBtnEl.textContent = 'Main Menu';
     pauseBtnEl.classList.add('disabled');
   } else if (s === 'win') {
     overlayTitleEl.textContent = 'You Win!';
     overlaySubtitleEl.textContent = `Score: ${state.paddle.score} · High Score: ${state.highScore}`;
-    actionBtnEl.textContent = 'Play Again';
+    actionBtnEl.textContent = 'Main Menu';
     pauseBtnEl.classList.add('disabled');
   } else if (s === 'versusOver') {
     const p2Label = state.aiControlled ? 'CPU' : 'P2';
     overlayTitleEl.textContent = (state.versusWinner === 2 ? p2Label : 'P1') + ' Wins!';
-    overlaySubtitleEl.textContent = `P1: ${state.paddle.score}  ·  ${p2Label}: ${state.paddle2.score}`;
-    actionBtnEl.textContent = 'Rematch';
+    overlaySubtitleEl.textContent = `P1: ${state.paddle.score} pts, ${Math.max(0, state.paddle.lives)} lives left  ·  ${p2Label}: ${state.paddle2.score} pts, ${Math.max(0, state.paddle2.lives)} lives left`;
+    actionBtnEl.textContent = 'Main Menu';
     pauseBtnEl.classList.add('disabled');
   }
 }
@@ -1380,7 +1370,6 @@ function startGame(mode, ai) {
   state.rallyTime = 0;
   state.serveTimer = 0;
   state.versusWinner = null;
-  state.shake = { time: 0, duration: 0, magnitude: 0 };
   state.keys.left = false; state.keys.right = false;
   state.keys.p2Left = false; state.keys.p2Right = false;
 
