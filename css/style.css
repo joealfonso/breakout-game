@@ -74,6 +74,24 @@
     color:var(--text-dim);
     font-size:14px; line-height:1.6;
   }
+  #bestOfRow{ display:flex; align-items:center; gap:8px; flex-wrap:wrap; justify-content:center; }
+  #bestOfLabel{ color:var(--text-dim); font-size:12px; }
+  .bestOfBtn{
+    padding:6px 14px;
+    border-radius:999px;
+    border:1px solid var(--panel-border);
+    background:rgba(19,24,38,.85);
+    color:var(--text-dim);
+    font-size:12px; font-weight:600;
+    cursor:pointer;
+    transition:background .15s, color .15s, border-color .15s;
+  }
+  .bestOfBtn:hover{ color:var(--text); }
+  .bestOfBtn.active{
+    border-color:var(--accent-dim);
+    background:rgba(51,224,255,.18);
+    color:var(--accent);
+  }
   #modeButtons{ display:flex; gap:10px; margin-top:6px; flex-wrap:wrap; justify-content:center; }
   .btn{
     padding:12px 26px;

@@ -56,6 +56,7 @@ const CFG = {
   VERSUS_STARTING_LIVES: 3,
   VERSUS_SERVE_DELAY: 0.8,
   VERSUS_PASS_POINTS: 100,
+  DEFAULT_BEST_OF: 3, // a "round" is one lives-based mini-match; a match is best-of-3 or best-of-5 rounds
 
   // vs CPU — P2 tracks the incoming ball with a committed aim error and a
   // slightly-below-human speed cap, so it's competent but beatable.
@@ -121,10 +122,13 @@ function createPaddle(y, isTop) {
 }
 
 const state = {
-  screen: 'start', // start | playing | paused | gameover | win | versusOver
+  screen: 'start', // start | playing | paused | gameover | win | roundOver | versusOver
   mode: 'solo',     // 'solo' | 'versus'
   aiControlled: false, // versus mode only — true when P2 is the CPU
-  versusWinner: null,
+  bestOf: CFG.DEFAULT_BEST_OF, // versus mode only — 3 or 5, chosen on the start screen
+  roundWins: { p1: 0, p2: 0 }, // versus mode only — rounds won so far this match
+  roundWinner: null,           // 1 or 2 — who just won the round that ended
+  versusWinner: null,          // 1 or 2 — who won the whole match
 
   highScore: Number(localStorage.getItem('breakoutHighScore') || 0),
   lives: CFG.STARTING_LIVES,
@@ -211,10 +215,22 @@ window.addEventListener('keyup', (e) => {
 });
 
 document.getElementById('actionBtn').addEventListener('click', () => { ensureAudio(); primaryAction(); });
-document.getElementById('aiBtn').addEventListener('click', () => { ensureAudio(); startGame('versus', true); });
-document.getElementById('action2Btn').addEventListener('click', () => { ensureAudio(); startGame('versus'); });
-document.getElementById('restartBtn').addEventListener('click', () => { ensureAudio(); startGame(state.mode, state.aiControlled); });
+document.getElementById('aiBtn').addEventListener('click', () => { ensureAudio(); startGame('versus', true, state.bestOf); });
+document.getElementById('action2Btn').addEventListener('click', () => { ensureAudio(); startGame('versus', false, state.bestOf); });
+document.getElementById('restartBtn').addEventListener('click', () => { ensureAudio(); startGame(state.mode, state.aiControlled, state.bestOf); });
 document.getElementById('menuBtn').addEventListener('click', () => { ensureAudio(); goToMenu(); });
+
+document.querySelectorAll('.bestOfBtn').forEach((btn) => {
+  btn.addEventListener('click', () => {
+    state.bestOf = Number(btn.dataset.bestof);
+    updateBestOfButtons();
+  });
+});
+function updateBestOfButtons() {
+  document.querySelectorAll('.bestOfBtn').forEach((btn) => {
+    btn.classList.toggle('active', Number(btn.dataset.bestof) === state.bestOf);
+  });
+}
 document.getElementById('pauseBtn').addEventListener('click', () => {
   if (state.screen === 'playing') pauseGame();
   else if (state.screen === 'paused') resumeGame();
@@ -223,6 +239,7 @@ document.getElementById('muteBtn').addEventListener('click', toggleMute);
 
 function primaryAction() {
   if (state.screen === 'start') startGame('solo');
+  else if (state.screen === 'roundOver') startNextRound();
   else if (state.screen === 'gameover' || state.screen === 'win' || state.screen === 'versusOver') goToMenu();
   else if (state.screen === 'paused') resumeGame();
 }
@@ -1058,17 +1075,32 @@ function loseLife() {
   spawnWaitingBall();
 }
 
-// Versus is decided by lives, not score — whoever's boundary the ball
-// passed loses a life regardless of whose ball it was; score keeps climbing
-// as a stat but never ends the match on its own. Guarded on state.screen so
-// nothing already-resolved can re-trigger versusOver().
+// A "round" is one lives-based mini-match; a match is best-of-3 or
+// best-of-5 rounds. Running out of lives ends the round (not necessarily
+// the match) — whoever just won it either takes the round (and play
+// continues) or, once they've won enough rounds, takes the whole match.
+function roundsToWin() {
+  return Math.ceil(state.bestOf / 2);
+}
+
+// Whoever's boundary the ball passed loses a life regardless of whose ball
+// it was; score keeps climbing as a stat but never ends anything on its
+// own. Guarded on state.screen so nothing already-resolved can re-trigger
+// roundOver()/versusOver().
 function loseVersusLife(paddle) {
   paddle.lives--;
-  if (paddle.lives <= 0 && state.screen !== 'versusOver') {
-    versusOver(paddle === state.paddle ? state.paddle2 : state.paddle);
-    return true;
+  if (paddle.lives > 0) return false;
+  if (state.screen === 'roundOver' || state.screen === 'versusOver') return true;
+
+  const winner = paddle === state.paddle ? state.paddle2 : state.paddle;
+  const key = winner.isTop ? 'p2' : 'p1';
+  state.roundWins[key]++;
+  if (state.roundWins[key] >= roundsToWin()) {
+    versusOver(winner);
+  } else {
+    roundOver(winner);
   }
-  return state.screen === 'versusOver';
+  return true;
 }
 
 // Versus-mode equivalent of loseLife(): the missed player's multiplier and
@@ -1311,6 +1343,7 @@ const action2BtnEl = document.getElementById('action2Btn');
 const restartBtnEl = document.getElementById('restartBtn');
 const menuBtnEl = document.getElementById('menuBtn');
 const pauseBtnEl = document.getElementById('pauseBtn');
+const bestOfRowEl = document.getElementById('bestOfRow');
 
 function updateOverlay() {
   const s = state.screen;
@@ -1323,6 +1356,7 @@ function updateOverlay() {
   overlayEl.classList.remove('hidden');
   aiBtnEl.classList.toggle('hidden', s !== 'start');
   action2BtnEl.classList.toggle('hidden', s !== 'start');
+  bestOfRowEl.classList.toggle('hidden', s !== 'start');
   restartBtnEl.classList.toggle('hidden', s !== 'paused');
   menuBtnEl.classList.toggle('hidden', s !== 'paused');
 
@@ -1331,6 +1365,7 @@ function updateOverlay() {
     overlaySubtitleEl.textContent = '1 Player / vs CPU: mouse, arrow keys, or drag · Space to launch/fire  —  2 Player: P1 ←/→ + Space, P2 A/D + W · Pause: P or Esc';
     actionBtnEl.textContent = '1 Player';
     pauseBtnEl.classList.add('disabled');
+    updateBestOfButtons();
   } else if (s === 'paused') {
     overlayTitleEl.textContent = 'Paused';
     overlaySubtitleEl.textContent = 'Press P or Esc to resume, or pick an option below.';
@@ -1347,18 +1382,27 @@ function updateOverlay() {
     overlaySubtitleEl.textContent = `Score: ${state.paddle.score} · High Score: ${state.highScore}`;
     actionBtnEl.textContent = 'Main Menu';
     pauseBtnEl.classList.add('disabled');
+  } else if (s === 'roundOver') {
+    const p2Label = state.aiControlled ? 'CPU' : 'P2';
+    const winnerLabel = state.roundWinner === 2 ? p2Label : 'P1';
+    overlayTitleEl.textContent = winnerLabel + ' wins the round!';
+    overlaySubtitleEl.textContent = `Rounds — P1: ${state.roundWins.p1}  ·  ${p2Label}: ${state.roundWins.p2}  ·  first to ${roundsToWin()} wins the match`;
+    actionBtnEl.textContent = 'Next Round';
+    pauseBtnEl.classList.add('disabled');
   } else if (s === 'versusOver') {
     const p2Label = state.aiControlled ? 'CPU' : 'P2';
-    overlayTitleEl.textContent = (state.versusWinner === 2 ? p2Label : 'P1') + ' Wins!';
-    overlaySubtitleEl.textContent = `P1: ${state.paddle.score} pts, ${Math.max(0, state.paddle.lives)} lives left  ·  ${p2Label}: ${state.paddle2.score} pts, ${Math.max(0, state.paddle2.lives)} lives left`;
+    overlayTitleEl.textContent = (state.versusWinner === 2 ? p2Label : 'P1') + ' Wins the Match!';
+    overlaySubtitleEl.textContent = `Rounds: P1 ${state.roundWins.p1} – ${state.roundWins.p2} ${p2Label}`;
     actionBtnEl.textContent = 'Main Menu';
     pauseBtnEl.classList.add('disabled');
   }
 }
 
-function startGame(mode, ai) {
-  state.mode = mode || 'solo';
-  state.aiControlled = !!ai;
+// Resets everything scoped to a single round (lives, bricks, balls, paddle
+// position/effects) without touching match-level bookkeeping (mode, ai,
+// bestOf, roundWins) — shared by starting a fresh match's first round and
+// by starting the next round of an already-underway match.
+function setupRound() {
   state.lives = CFG.STARTING_LIVES;
   state.bricks = buildBricks(state.mode);
   state.bricksRemaining = state.bricks.length;
@@ -1369,7 +1413,6 @@ function startGame(mode, ai) {
   state.time = 0;
   state.rallyTime = 0;
   state.serveTimer = 0;
-  state.versusWinner = null;
   state.keys.left = false; state.keys.right = false;
   state.keys.p2Left = false; state.keys.p2Right = false;
 
@@ -1387,7 +1430,22 @@ function startGame(mode, ai) {
     state.paddle2 = null;
     spawnWaitingBall();
   }
+}
 
+function startGame(mode, ai, bestOf) {
+  state.mode = mode || 'solo';
+  state.aiControlled = !!ai;
+  state.bestOf = bestOf || state.bestOf || CFG.DEFAULT_BEST_OF;
+  state.roundWins = { p1: 0, p2: 0 };
+  state.roundWinner = null;
+  state.versusWinner = null;
+  setupRound();
+  state.screen = 'playing';
+  updateOverlay();
+}
+
+function startNextRound() {
+  setupRound();
   state.screen = 'playing';
   updateOverlay();
 }
@@ -1397,6 +1455,12 @@ function resumeGame() { if (state.screen !== 'paused') return; state.screen = 'p
 
 function gameOver() { state.screen = 'gameover'; updateHighScore(); playSound('gameOver'); updateOverlay(); }
 function winGame() { state.screen = 'win'; updateHighScore(); playSound('win'); updateOverlay(); }
+function roundOver(winner) {
+  state.roundWinner = winner.isTop ? 2 : 1;
+  state.screen = 'roundOver';
+  playSound('win');
+  updateOverlay();
+}
 function versusOver(winner) {
   state.versusWinner = winner.isTop ? 2 : 1;
   state.screen = 'versusOver';
